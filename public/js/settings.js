@@ -507,7 +507,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const nextDemoBtn = document.getElementById('btn-next-demo');
   if (nextDemoBtn) {
     nextDemoBtn.addEventListener('click', async () => {
-      await fetch(`/api/demo/next?userId=${encodeURIComponent(currentUserId)}`, { method: 'POST' });
+      try {
+        const res = await fetch(`/api/demo/next?userId=${encodeURIComponent(currentUserId)}`, { method: 'POST' });
+        const data = await res.json();
+        if (data && data.track && window.WhaleOverlay) window.WhaleOverlay.updateMedia(data.track);
+      } catch (e) {}
     });
   }
 
@@ -822,7 +826,13 @@ document.addEventListener('DOMContentLoaded', () => {
         body: JSON.stringify(patch)
       })
         .then(r => r.json())
-        .then(res => { if (res && res.config) backupConfig(res.config); })
+        .then(res => {
+          if (res && res.config) {
+            backupConfig(res.config);
+            // Atualiza o preview na hora (na Vercel não há WebSocket para ecoar a mudança)
+            if (window.WhaleOverlay) window.WhaleOverlay.applyConfig(res.config);
+          }
+        })
         .catch(() => {});
     }, 150);
   }
@@ -831,28 +841,19 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusDot = document.getElementById('playback-status-dot');
   const statusText = document.getElementById('playback-status-text');
 
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  function connectStatusWs() {
-    const statusWs = new WebSocket(`${protocol}//${window.location.host}?userId=${encodeURIComponent(currentUserId)}`);
-    statusWs.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === 'media' && msg.data) {
-          if (msg.data.isPlaying) {
-            statusDot.classList.add('active');
-            statusText.textContent = `Tocando: ${msg.data.title}`;
-          } else {
-            statusDot.classList.remove('active');
-            statusText.textContent = msg.data.title ? 'Pausado' : 'Aguardando Spotify';
-          }
-          setTimeout(autoFitPreview, 60);
-        }
-      } catch (e) {}
-    };
-    statusWs.onclose = () => setTimeout(connectStatusWs, 3000);
-    statusWs.onerror = () => { try { statusWs.close(); } catch (e) {} };
-  }
-  connectStatusWs();
+  // O preview (overlay.js) já recebe a mídia por WebSocket ou polling; o status só escuta os eventos dele
+  window.addEventListener('whale:media', (event) => {
+    const media = event.detail;
+    if (!media || !statusDot || !statusText) return;
+    if (media.isPlaying) {
+      statusDot.classList.add('active');
+      statusText.textContent = `Tocando: ${media.title}`;
+    } else {
+      statusDot.classList.remove('active');
+      statusText.textContent = media.title && media.title !== 'Nada tocando agora' ? 'Pausado' : 'Aguardando Spotify';
+    }
+    setTimeout(autoFitPreview, 60);
+  });
 
   // Gerenciamento da Conexão Oficial Spotify
   async function checkSpotifyStatus() {

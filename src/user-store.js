@@ -1,13 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-
-// DATA_DIR permite apontar para um volume persistente no deploy (ex: /data no Railway)
-const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..', 'data');
-const USERS_DIR = path.join(DATA_DIR, 'users');
-if (!fs.existsSync(USERS_DIR)) {
-  fs.mkdirSync(USERS_DIR, { recursive: true });
-}
+const { backend } = require('./storage');
 
 const DEFAULT_CONFIG = {
   theme: 'glass',
@@ -63,135 +57,126 @@ const DEFAULT_CONFIG = {
   detectionMode: 'api' // Padrão para Web é Spotify API oficial
 };
 
+// Em Redis (vários servidores/instâncias) o cache local expira rápido para ver mudanças de outras instâncias
+const CACHE_TTL = backend.kind === 'redis' ? 30000 : Infinity;
+
+function normalizeId(userId) {
+  return String(userId || 'default').trim() || 'default';
+}
+
+function newUser(id) {
+  return {
+    id,
+    config: { ...DEFAULT_CONFIG },
+    spotify: null,
+    createdAt: Date.now()
+  };
+}
+
 class UserStore {
   constructor() {
-    this.cache = new Map();
-    this.ensureDefaultUser();
+    this.cache = new Map(); // id -> { user, at }
+    this.ready = this.ensureDefaultUser().catch(() => {});
   }
 
-  getUserFilePath(userId) {
-    const safeId = String(userId || 'default').replace(/[^a-zA-Z0-9_\-]/g, '_');
-    return path.join(USERS_DIR, `${safeId}.json`);
-  }
+  async ensureDefaultUser() {
+    if (backend.kind !== 'file') return;
+    if (await backend.getUser('default')) return;
 
-  ensureDefaultUser() {
-    const defaultPath = this.getUserFilePath('default');
-    if (!fs.existsSync(defaultPath)) {
-      // Migrar do config.json antigo se existir
-      const oldConfigPath = path.join(__dirname, '..', 'data', 'config.json');
-      let baseConfig = { ...DEFAULT_CONFIG };
-      if (fs.existsSync(oldConfigPath)) {
-        try {
-          const raw = JSON.parse(fs.readFileSync(oldConfigPath, 'utf8'));
-          baseConfig = { ...baseConfig, ...raw };
-        } catch (e) {}
-      }
-      this.saveUser('default', {
-        id: 'default',
-        config: baseConfig,
-        spotify: null,
-        createdAt: Date.now()
-      });
-    }
-  }
-
-  getUser(userId) {
-    const id = String(userId || 'default').trim();
-    if (this.cache.has(id)) {
-      return this.cache.get(id);
-    }
-
-    const filePath = this.getUserFilePath(id);
-    if (fs.existsSync(filePath)) {
+    // Migrar do config.json antigo se existir
+    const oldConfigPath = path.join(__dirname, '..', 'data', 'config.json');
+    const user = newUser('default');
+    if (fs.existsSync(oldConfigPath)) {
       try {
-        const raw = fs.readFileSync(filePath, 'utf8');
-        const user = JSON.parse(raw);
-        user.config = { ...DEFAULT_CONFIG, ...(user.config || {}) };
-        this.cache.set(id, user);
-        return user;
-      } catch (err) {
-        console.error(`Erro ao carregar usuário ${id}:`, err.message);
-      }
+        user.config = { ...user.config, ...JSON.parse(fs.readFileSync(oldConfigPath, 'utf8')) };
+      } catch (e) {}
     }
-
-    // Criar novo usuário vazio
-    const newUser = {
-      id: id,
-      config: { ...DEFAULT_CONFIG },
-      spotify: null,
-      createdAt: Date.now()
-    };
-    this.saveUser(id, newUser);
-    return newUser;
+    await this.writeUser(user);
   }
 
-  saveUser(userId, data) {
-    const id = String(userId || 'default').trim();
-    const filePath = this.getUserFilePath(id);
-    const existing = this.cache.get(id) || {};
-    const updated = {
-      ...existing,
-      ...data,
-      id,
-      updatedAt: Date.now()
-    };
+  remember(user) {
+    this.cache.set(user.id, { user, at: Date.now() });
+    return user;
+  }
 
+  // Retorna o usuário (cria um em memória se ainda não existir; só é salvo quando algo muda)
+  async getUser(userId, { fresh = false } = {}) {
+    const id = normalizeId(userId);
+    const cached = this.cache.get(id);
+    if (!fresh && cached && Date.now() - cached.at < CACHE_TTL) {
+      return cached.user;
+    }
+
+    let stored = null;
     try {
-      fs.writeFileSync(filePath, JSON.stringify(updated, null, 2), 'utf8');
-      this.cache.set(id, updated);
-      return updated;
-    } catch (err) {
-      console.error(`Erro ao salvar usuário ${id}:`, err.message);
-      return updated;
+      stored = await backend.getUser(id);
+    } catch (e) {
+      // Falha temporária do Redis: usa o que tiver em cache
+      if (cached) return cached.user;
     }
+
+    const user = stored || (cached ? cached.user : newUser(id));
+    user.id = id;
+    user.config = { ...DEFAULT_CONFIG, ...(user.config || {}) };
+    return this.remember(user);
   }
 
-  getUserConfig(userId) {
-    const user = this.getUser(userId);
+  async writeUser(user) {
+    user.updatedAt = Date.now();
+    this.remember(user);
+    await backend.setUser(user.id, user);
+    return user;
+  }
+
+  // Lê a versão mais recente, aplica a alteração e salva (evita sobrescrever mudanças de outra instância)
+  async updateUser(userId, mutator) {
+    const user = await this.getUser(userId, { fresh: true });
+    await mutator(user);
+    return this.writeUser(user);
+  }
+
+  async getUserConfig(userId, opts) {
+    const user = await this.getUser(userId, opts);
     return user.config;
   }
 
-  saveUserConfig(userId, patch) {
-    const user = this.getUser(userId);
-    user.config = { ...user.config, ...patch };
-    user.configTouched = true;
-    this.saveUser(userId, user);
+  async saveUserConfig(userId, patch) {
+    const user = await this.updateUser(userId, (u) => {
+      u.config = { ...u.config, ...patch };
+      u.configTouched = true;
+    });
     return user.config;
   }
 
-  findUserBySpotifyId(spotifyId) {
+  async saveSpotifyTokens(userId, tokens) {
+    return this.updateUser(userId, (u) => {
+      if (!u.spotify) return;
+      Object.assign(u.spotify, tokens);
+    });
+  }
+
+  async findUserBySpotifyId(spotifyId) {
     if (!spotifyId) return null;
-    try {
-      const files = fs.readdirSync(USERS_DIR);
-      for (const file of files) {
-        if (!file.endsWith('.json')) continue;
-        const raw = fs.readFileSync(path.join(USERS_DIR, file), 'utf8');
-        const user = JSON.parse(raw);
-        if (user.spotify && user.spotify.id === spotifyId) {
-          this.cache.set(user.id, user);
-          return user;
-        }
-      }
-    } catch (err) {
-      console.error('Erro ao buscar usuário por Spotify ID:', err.message);
-    }
-    return null;
+    const id = await backend.findUserIdBySpotifyId(spotifyId);
+    if (!id) return null;
+    const user = await this.getUser(id, { fresh: true });
+    return user.spotify && user.spotify.id === spotifyId ? user : null;
   }
 
-  createOrUpdateFromSpotify(profile, tokens, requestedUserId) {
+  async createOrUpdateFromSpotify(profile, tokens, requestedUserId) {
     // 1. Verificar se esse Spotify ID já tem conta registrada
-    let user = this.findUserBySpotifyId(profile.id);
+    let user = await this.findUserBySpotifyId(profile.id);
 
-    // 2. Se não existir, verificar se podemos usar o requestedUserId ou gerar novo
+    // 2. Se não existir, usar o ID pedido pelo painel ou gerar um novo
     if (!user) {
       let targetId = requestedUserId;
-      if (!targetId || targetId === 'default' || this.getUser(targetId).spotify) {
+      if (!targetId || targetId === 'default' || (await this.getUser(targetId, { fresh: true })).spotify) {
         targetId = 'usr_' + crypto.randomBytes(6).toString('hex');
       }
-      user = this.getUser(targetId);
+      user = await this.getUser(targetId, { fresh: true });
     }
 
-    const spotifyData = {
+    user.spotify = {
       id: profile.id,
       displayName: profile.display_name || profile.id,
       email: profile.email || null,
@@ -202,64 +187,51 @@ class UserStore {
       tokenExpiresAt: Date.now() + ((tokens.expires_in || 3600) * 1000),
       connectedAt: Date.now()
     };
-
-    user.spotify = spotifyData;
     user.restoreBlocked = false;
     // Quando conecta via Spotify, o modo passa automaticamente a ser 'api'
     user.config.detectionMode = 'api';
-    return this.saveUser(user.id, user);
+    await this.writeUser(user);
+    await backend.setSpotifyIndex(profile.id, user.id);
+    return user;
   }
 
   // Restaura a conexão Spotify a partir da chave da URL do OBS (dados perdidos após restart)
-  restoreSpotifyFromKey(userId, keyData) {
-    const id = String(userId || 'default').trim();
+  async restoreSpotifyFromKey(userId, keyData) {
+    const id = normalizeId(userId);
     if (!keyData || keyData.u !== id || !keyData.r) return null;
 
-    const user = this.getUser(id);
-    if (user.spotify || user.restoreBlocked) return null;
+    const current = await this.getUser(id);
+    if (current.spotify || current.restoreBlocked) return null;
 
-    user.spotify = {
-      id: keyData.s || null,
-      displayName: keyData.n || keyData.s || 'Spotify',
-      email: null,
-      avatar: null,
-      product: null,
-      accessToken: null,
-      refreshToken: keyData.r,
-      tokenExpiresAt: 0,
-      connectedAt: Date.now(),
-      restored: true
-    };
-    user.config.detectionMode = 'api';
+    const user = await this.updateUser(id, (u) => {
+      if (u.spotify || u.restoreBlocked) return;
+      u.spotify = {
+        id: keyData.s || null,
+        displayName: keyData.n || keyData.s || 'Spotify',
+        email: null,
+        avatar: null,
+        product: null,
+        accessToken: null,
+        refreshToken: keyData.r,
+        tokenExpiresAt: 0,
+        connectedAt: Date.now(),
+        restored: true
+      };
+      u.config.detectionMode = 'api';
+    });
+    await backend.setSpotifyIndex(keyData.s, id);
     console.log(`Conexão Spotify restaurada pela URL do OBS para ${id}`);
-    return this.saveUser(id, user);
+    return user;
   }
 
-  disconnectSpotify(userId) {
-    const user = this.getUser(userId);
-    user.restoreBlocked = true;
-    user.spotify = null;
-    user.config.detectionMode = 'demo';
-    return this.saveUser(userId, user);
-  }
-
-  listAllUsers() {
-    try {
-      const files = fs.readdirSync(USERS_DIR);
-      return files
-        .filter(f => f.endsWith('.json'))
-        .map(f => {
-          try {
-            return JSON.parse(fs.readFileSync(path.join(USERS_DIR, f), 'utf8'));
-          } catch (e) {
-            return null;
-          }
-        })
-        .filter(Boolean);
-    } catch (e) {
-      return [];
-    }
+  async disconnectSpotify(userId) {
+    return this.updateUser(userId, (u) => {
+      u.restoreBlocked = true;
+      u.spotify = null;
+      u.config.detectionMode = 'demo';
+    });
   }
 }
 
 module.exports = new UserStore();
+module.exports.DEFAULT_CONFIG = DEFAULT_CONFIG;

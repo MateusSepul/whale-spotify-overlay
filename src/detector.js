@@ -174,7 +174,7 @@ class MediaDetector {
   async checkUser(userId) {
     const id = String(userId || 'default').trim();
     try {
-      const user = userStore.getUser(id);
+      const user = await userStore.getUser(id);
       const last = this.userMediaMap.get(id);
       let mediaData = null;
 
@@ -225,6 +225,23 @@ class MediaDetector {
     } catch (e) {
       console.error(`Erro ao checar usuário ${id}:`, e.message);
     }
+  }
+
+  // Para o modo serverless (Vercel): consulta sob demanda, no máximo 1x a cada `minIntervalMs` por usuário
+  async checkUserThrottled(userId, minIntervalMs = 1500) {
+    const id = String(userId || 'default').trim();
+    if (!this.lastCheckAt) this.lastCheckAt = new Map();
+    if (!this.pendingChecks) this.pendingChecks = new Map();
+
+    if (this.pendingChecks.has(id)) return this.pendingChecks.get(id);
+    if (Date.now() - (this.lastCheckAt.get(id) || 0) < minIntervalMs) return;
+
+    const p = this.checkUser(id).finally(() => {
+      this.lastCheckAt.set(id, Date.now());
+      this.pendingChecks.delete(id);
+    });
+    this.pendingChecks.set(id, p);
+    return p;
   }
 
   async queryLocalMedia() {

@@ -71,7 +71,17 @@ class SpotifyApi {
     return await res.json();
   }
 
+  // Evita duas renovações de token simultâneas para o mesmo usuário (overlay + painel)
   async getValidTokenForUser(user) {
+    if (!user || !user.spotify) return null;
+    if (!this.refreshing) this.refreshing = new Map();
+    if (this.refreshing.has(user.id)) return this.refreshing.get(user.id);
+    const p = this.getValidTokenForUserInner(user).finally(() => this.refreshing.delete(user.id));
+    this.refreshing.set(user.id, p);
+    return p;
+  }
+
+  async getValidTokenForUserInner(user) {
     if (!user || !user.spotify) return null;
     const spotify = user.spotify;
 
@@ -117,7 +127,11 @@ class SpotifyApi {
         spotify.refreshToken = data.refresh_token;
       }
 
-      userStore.saveUser(user.id, user);
+      await userStore.saveSpotifyTokens(user.id, {
+        accessToken: spotify.accessToken,
+        tokenExpiresAt: spotify.tokenExpiresAt,
+        refreshToken: spotify.refreshToken
+      });
       return spotify.accessToken;
     } catch (err) {
       console.error(`Erro ao renovar token Spotify para usuário ${user.id}:`, err.message);

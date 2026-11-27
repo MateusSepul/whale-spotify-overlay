@@ -37,6 +37,18 @@ Overlay moderno e altamente customizável para o **OBS Studio**, capaz de detect
 
 ---
 
+## 🖥️ Modo Local (Windows, sem login)
+
+1. Dê dois cliques em **`start.bat`**.
+   - Se o Node.js não estiver instalado, ele instala sozinho pelo `winget` (ou abre o site para baixar).
+   - Instala as dependências que faltarem, abre o painel no navegador e **reinicia o servidor sozinho se ele cair**.
+2. No OBS, adicione uma **Fonte de Navegador** com a URL mostrada no painel (ex: `http://localhost:3000/overlay?id=usr_...`).
+3. A música é detectada direto do Windows (SMTC): não precisa de conta de desenvolvedor nem login no Spotify.
+
+Dica: para o overlay estar sempre pronto, coloque um atalho do `start.bat` em `shell:startup` (Win+R → `shell:startup`).
+
+---
+
 ## 🌐 Publicação na Web & Modo Multi-Usuário (Deploy)
 
 O sistema agora possui arquitetura **Multi-Tenant** com autenticação oficial do Spotify em 1 clique. Qualquer streamer pode acessar o seu site, conectar sua conta do Spotify e obter seu próprio link exclusivo para o OBS Studio.
@@ -66,7 +78,17 @@ O sistema agora possui arquitetura **Multi-Tenant** com autenticação oficial d
 
 ### 3. Deploy
 
-O repositório já traz `railway.json` e `render.yaml` (health check em `/healthz`).
+O mesmo código roda em dois modos, escolhidos automaticamente:
+- **Servidor tradicional** (`server.js`: modo local, Koyeb, Render, Railway, VPS): WebSocket em tempo real.
+- **Serverless** (`api/index.js` na Vercel): sem WebSocket. O overlay consulta o servidor a cada 2,5 s e o visual a cada 10 s.
+
+**Vercel**
+1. Em [vercel.com](https://vercel.com): **Add New → Project** e importe este repositório. O `vercel.json` já configura tudo; não mude o Framework Preset (fica "Other").
+2. Em **Storage**, crie um banco **Upstash Redis** (grátis) e conecte ao projeto. As variáveis `UPSTASH_REDIS_REST_URL`/`TOKEN` (ou `KV_REST_API_URL`/`TOKEN`) são criadas sozinhas.
+3. Em **Settings → Environment Variables**: `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` e `TOKEN_SECRET` (texto aleatório longo). Faça **Redeploy** depois de adicionar.
+4. Cadastre `https://SEU-PROJETO.vercel.app/auth/spotify/callback` nos Redirect URIs do Spotify.
+
+Limitações na Vercel: o upload de vídeos/GIFs fica desativado (use o modo local para isso), as mudanças de visual levam até 10 s para chegar ao OBS, e o plano Hobby tem limite mensal de requisições, o que basta para uso pessoal ou poucos streamers.
 
 **Railway (recomendado: sem hibernação e com volume persistente)**
 1. New Project → Deploy from GitHub repo → selecione este repositório.

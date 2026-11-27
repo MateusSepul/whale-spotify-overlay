@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "outputDirectory": "public",
+  "functions": {
+    "api/index.js": {
+      "includeFiles": "public/visualizations/**",
+      "maxDuration": 15
+    }
+  },
+  "rewrites": [
+    { "source": "/overlay", "destination": "/overlay.html" },
+    { "source": "/healthz", "destination": "/api/index" },
+    { "source": "/callback", "destination": "/api/index" },
+    { "source": "/auth/:path*", "destination": "/api/index" },
+    { "source": "/api/:path*", "destination": "/api/index" }
+  ]
+}

@@ -49,17 +49,24 @@
   const apiQuery = `userId=${encodeURIComponent(currentUserId)}` +
     (restoreParam ? `&k=${encodeURIComponent(restoreParam)}` : '');
 
+  let lastConfigJson = '';
+
   function fetchConfig() {
     return fetch(`/api/config?${apiQuery}`, { cache: 'no-store' })
-      .then(r => r.json())
-      .then(cfg => { if (cfg) applyConfig(cfg); })
+      .then(r => r.ok ? r.json() : null)
+      .then(cfg => {
+        if (!cfg || cfg.error) return;
+        const json = JSON.stringify(cfg);
+        if (json === lastConfigJson) return; // nada mudou (polling)
+        applyConfig(cfg);
+      })
       .catch(() => {});
   }
 
   function fetchMedia() {
     return fetch(`/api/media?${apiQuery}`, { cache: 'no-store' })
-      .then(r => r.json())
-      .then(med => { if (med && med.title) updateMedia(med); })
+      .then(r => r.ok ? r.json() : null)
+      .then(med => { if (med && !med.error && (med.title || med.isPlaying === false)) updateMedia(med); })
       .catch(() => {});
   }
 
@@ -68,6 +75,9 @@
   fetchMedia();
 
   // ---- Conexão em tempo real resiliente (OBS fica aberto por horas) ----
+  // realtimeMode = true  -> servidor tradicional com WebSocket (modo local, Koyeb, Render...)
+  // realtimeMode = false -> hospedagem serverless (Vercel): polling HTTP
+  let realtimeMode = true;
   let reconnectDelay = 1000;
   let reconnectTimer = null;
   let lastMessageAt = 0;
@@ -144,6 +154,7 @@
 
   // Heartbeat: o servidor envia mídia a cada ~1,5s. Silêncio prolongado = conexão morta.
   pingTimer = setInterval(() => {
+    if (!realtimeMode) return;
     if (ws && ws.readyState === WebSocket.OPEN) {
       try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) {}
       if (Date.now() - lastMessageAt > 45000) {
@@ -157,22 +168,42 @@
 
   // Keep-alive HTTP: impede que hospedagens grátis (ex: Render) hibernem com o overlay aberto no OBS
   setInterval(() => {
-    fetch('/healthz', { cache: 'no-store' }).catch(() => {});
+    if (realtimeMode) fetch('/healthz', { cache: 'no-store' }).catch(() => {});
   }, 4 * 60 * 1000);
 
   // Quando a cena volta a ficar visível ou a rede retorna, sincroniza na hora
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       fetchMedia();
-      if (!ws) connectWS();
+      if (realtimeMode && !ws) connectWS();
     }
   });
   window.addEventListener('online', () => {
     reconnectDelay = 1000;
     fetchConfig();
     fetchMedia();
-    if (!ws) connectWS();
+    if (realtimeMode && !ws) connectWS();
   });
+
+  // Modo polling (Vercel): consulta mídia e configuração em intervalos
+  function startPollingMode(runtime) {
+    realtimeMode = false;
+    const mediaMs = Math.max(1500, runtime.pollIntervalMs || 2500);
+    const configMs = Math.max(3000, runtime.configPollIntervalMs || 10000);
+    console.log(`Modo polling: mídia a cada ${mediaMs}ms, visual a cada ${configMs}ms`);
+    setInterval(fetchMedia, mediaMs);
+    setInterval(fetchConfig, configMs);
+  }
+
+  function initConnection() {
+    fetch('/api/runtime', { cache: 'no-store' })
+      .then(r => r.ok ? r.json() : null)
+      .then(runtime => {
+        if (runtime && runtime.realtime === false) startPollingMode(runtime);
+        else connectWS();
+      })
+      .catch(() => connectWS());
+  }
 
   function formatTime(seconds) {
     if (!seconds || isNaN(seconds) || seconds < 0) return '0:00';
@@ -182,7 +213,10 @@
   }
 
   function applyConfig(config) {
+    if (!config) return;
     currentConfig = config;
+    lastConfigJson = JSON.stringify(config);
+    window.dispatchEvent(new CustomEvent('whale:config', { detail: config }));
 
     // Aplicar Tema
     const themes = ['theme-glass', 'theme-vinyl', 'theme-cyberpunk', 'theme-minimal', 'theme-pill', 'theme-cassette', 'theme-card', 'theme-wmp', 'theme-winamp', 'theme-orb', 'theme-radio', 'theme-lcd'];
@@ -453,6 +487,7 @@
     }
     
     currentMedia = { ...media };
+    window.dispatchEvent(new CustomEvent('whale:media', { detail: currentMedia }));
 
     if (window.WMPVisualizer) {
       window.WMPVisualizer.updateMedia(media);
@@ -527,6 +562,13 @@
     }
   }
 
-  // Inicializar conexão WS
-  connectWS();
+  // API para o painel (settings.js) atualizar o preview na hora, sem depender do WebSocket
+  window.WhaleOverlay = {
+    applyConfig,
+    updateMedia,
+    refresh: () => { fetchConfig(); fetchMedia(); }
+  };
+
+  // Inicializar conexão (WebSocket ou polling, conforme o servidor)
+  initConnection();
 })();
