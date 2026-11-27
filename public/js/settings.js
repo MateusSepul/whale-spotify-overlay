@@ -477,10 +477,16 @@ document.addEventListener('DOMContentLoaded', () => {
   const obsStepUrl = document.getElementById('obs-step-url');
   const btnOpenOverlay = document.getElementById('btn-open-overlay');
 
-  const overlayUrl = `${window.location.origin}/overlay?id=${encodeURIComponent(currentUserId)}`;
-  if (obsUrlDisplay) obsUrlDisplay.textContent = overlayUrl;
-  if (obsStepUrl) obsStepUrl.textContent = overlayUrl;
-  if (btnOpenOverlay) btnOpenOverlay.href = overlayUrl;
+  let overlayUrl = `${window.location.origin}/overlay?id=${encodeURIComponent(currentUserId)}`;
+
+  function renderOverlayUrl(overlayKey) {
+    overlayUrl = `${window.location.origin}/overlay?id=${encodeURIComponent(currentUserId)}` +
+      (overlayKey ? `&k=${encodeURIComponent(overlayKey)}` : '');
+    if (obsUrlDisplay) obsUrlDisplay.textContent = overlayUrl;
+    if (obsStepUrl) obsStepUrl.textContent = overlayUrl;
+    if (btnOpenOverlay) btnOpenOverlay.href = overlayUrl;
+  }
+  renderOverlayUrl(null);
 
   function copyObsUrl() {
     navigator.clipboard.writeText(overlayUrl).then(() => {
@@ -793,6 +799,19 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Backup local das configurações: se o servidor reiniciar sem disco (Render grátis),
+  // o painel devolve o visual salvo assim que for aberto.
+  const CONFIG_BACKUP_KEY = 'whale_config_backup';
+  function backupConfig(config) {
+    try { localStorage.setItem(CONFIG_BACKUP_KEY, JSON.stringify({ userId: currentUserId, config })); } catch (e) {}
+  }
+  function readConfigBackup() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CONFIG_BACKUP_KEY) || 'null');
+      return raw && raw.userId === currentUserId ? raw.config : null;
+    } catch (e) { return null; }
+  }
+
   let saveDebounceTimer = null;
   function updateConfigProperty(patch) {
     clearTimeout(saveDebounceTimer);
@@ -801,7 +820,10 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch)
-      });
+      })
+        .then(r => r.json())
+        .then(res => { if (res && res.config) backupConfig(res.config); })
+        .catch(() => {});
     }, 150);
   }
 
@@ -810,22 +832,27 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusText = document.getElementById('playback-status-text');
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const statusWs = new WebSocket(`${protocol}//${window.location.host}?userId=${encodeURIComponent(currentUserId)}`);
-  statusWs.onmessage = (event) => {
-    try {
-      const msg = JSON.parse(event.data);
-      if (msg.type === 'media' && msg.data) {
-        if (msg.data.isPlaying) {
-          statusDot.classList.add('active');
-          statusText.textContent = `Tocando: ${msg.data.title}`;
-        } else {
-          statusDot.classList.remove('active');
-          statusText.textContent = msg.data.title ? 'Pausado' : 'Aguardando Spotify';
+  function connectStatusWs() {
+    const statusWs = new WebSocket(`${protocol}//${window.location.host}?userId=${encodeURIComponent(currentUserId)}`);
+    statusWs.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'media' && msg.data) {
+          if (msg.data.isPlaying) {
+            statusDot.classList.add('active');
+            statusText.textContent = `Tocando: ${msg.data.title}`;
+          } else {
+            statusDot.classList.remove('active');
+            statusText.textContent = msg.data.title ? 'Pausado' : 'Aguardando Spotify';
+          }
+          setTimeout(autoFitPreview, 60);
         }
-        setTimeout(autoFitPreview, 60);
-      }
-    } catch (e) {}
-  };
+      } catch (e) {}
+    };
+    statusWs.onclose = () => setTimeout(connectStatusWs, 3000);
+    statusWs.onerror = () => { try { statusWs.close(); } catch (e) {} };
+  }
+  connectStatusWs();
 
   // Gerenciamento da Conexão Oficial Spotify
   async function checkSpotifyStatus() {
@@ -833,6 +860,24 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = await fetch(`/api/me?userId=${encodeURIComponent(currentUserId)}`);
       if (!res.ok) return;
       const data = await res.json();
+
+      renderOverlayUrl(data.overlayKey || null);
+
+      // Servidor perdeu as configurações: restaura do backup local
+      if (!data.configTouched) {
+        const backup = readConfigBackup();
+        if (backup) {
+          const restoreRes = await fetch(`/api/config?userId=${encodeURIComponent(currentUserId)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(backup)
+          });
+          const restored = await restoreRes.json();
+          if (restored && restored.config) populateInputs(restored.config);
+        }
+      } else if (data.config) {
+        backupConfig(data.config);
+      }
 
       const btnHeaderLogin = document.getElementById('btn-header-spotify-login');
       const userBadge = document.getElementById('spotify-user-badge');

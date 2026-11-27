@@ -2,7 +2,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const USERS_DIR = path.join(__dirname, '..', 'data', 'users');
+// DATA_DIR permite apontar para um volume persistente no deploy (ex: /data no Railway)
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..', 'data');
+const USERS_DIR = path.join(DATA_DIR, 'users');
 if (!fs.existsSync(USERS_DIR)) {
   fs.mkdirSync(USERS_DIR, { recursive: true });
 }
@@ -152,6 +154,7 @@ class UserStore {
   saveUserConfig(userId, patch) {
     const user = this.getUser(userId);
     user.config = { ...user.config, ...patch };
+    user.configTouched = true;
     this.saveUser(userId, user);
     return user.config;
   }
@@ -201,13 +204,40 @@ class UserStore {
     };
 
     user.spotify = spotifyData;
+    user.restoreBlocked = false;
     // Quando conecta via Spotify, o modo passa automaticamente a ser 'api'
     user.config.detectionMode = 'api';
     return this.saveUser(user.id, user);
   }
 
+  // Restaura a conexão Spotify a partir da chave da URL do OBS (dados perdidos após restart)
+  restoreSpotifyFromKey(userId, keyData) {
+    const id = String(userId || 'default').trim();
+    if (!keyData || keyData.u !== id || !keyData.r) return null;
+
+    const user = this.getUser(id);
+    if (user.spotify || user.restoreBlocked) return null;
+
+    user.spotify = {
+      id: keyData.s || null,
+      displayName: keyData.n || keyData.s || 'Spotify',
+      email: null,
+      avatar: null,
+      product: null,
+      accessToken: null,
+      refreshToken: keyData.r,
+      tokenExpiresAt: 0,
+      connectedAt: Date.now(),
+      restored: true
+    };
+    user.config.detectionMode = 'api';
+    console.log(`Conexão Spotify restaurada pela URL do OBS para ${id}`);
+    return this.saveUser(id, user);
+  }
+
   disconnectSpotify(userId) {
     const user = this.getUser(userId);
+    user.restoreBlocked = true;
     user.spotify = null;
     user.config.detectionMode = 'demo';
     return this.saveUser(userId, user);

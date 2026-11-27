@@ -11,6 +11,7 @@ class MediaDetector {
     this.userMediaMap = new Map(); // userId -> lastMedia
     this.userListeners = new Map(); // userId -> Set<callback>
     this.activeUsers = new Map(); // userId -> lastActivityTimestamp
+    this.viewers = new Map(); // userId -> nº de conexões WebSocket abertas (overlay no OBS / painel)
     this.timer = null;
     this.isQuerying = false;
 
@@ -65,6 +66,21 @@ class MediaDetector {
   touchUser(userId) {
     const id = String(userId || 'default').trim();
     this.activeUsers.set(id, Date.now());
+  }
+
+  // Overlays conectados mantêm o usuário ativo enquanto a conexão existir
+  addViewer(userId) {
+    const id = String(userId || 'default').trim();
+    this.viewers.set(id, (this.viewers.get(id) || 0) + 1);
+    this.touchUser(id);
+  }
+
+  removeViewer(userId) {
+    const id = String(userId || 'default').trim();
+    const count = (this.viewers.get(id) || 0) - 1;
+    if (count > 0) this.viewers.set(id, count);
+    else this.viewers.delete(id);
+    this.touchUser(id);
   }
 
   getUserMedia(userId) {
@@ -135,7 +151,8 @@ class MediaDetector {
       for (const [uid, lastSeen] of this.activeUsers.entries()) {
         if (uid !== 'default' && (now - lastSeen > 120000)) {
           const listeners = this.userListeners.get(uid);
-          if (!listeners || listeners.size === 0) {
+          const hasViewers = (this.viewers.get(uid) || 0) > 0;
+          if (!hasViewers && (!listeners || listeners.size === 0)) {
             this.activeUsers.delete(uid);
           }
         }
@@ -155,40 +172,58 @@ class MediaDetector {
   }
 
   async checkUser(userId) {
+    const id = String(userId || 'default').trim();
     try {
-      const user = userStore.getUser(userId);
+      const user = userStore.getUser(id);
+      const last = this.userMediaMap.get(id);
       let mediaData = null;
 
-      // 1. Se tem Spotify oficial conectado via OAuth
+      // 1. Spotify oficial conectado via OAuth
       if (user && user.spotify && user.spotify.refreshToken) {
         mediaData = await spotifyApi.getCurrentlyPlayingForUser(user);
+
+        if (mediaData === null && process.platform !== 'win32') {
+          // Erro temporário (rede, rate limit, token): mantém o último estado em vez de piscar
+          if (last && last.title) this.broadcastToUser(id, last);
+          return;
+        }
+
+        if (mediaData && !mediaData.title) {
+          // Nada tocando no Spotify: mantém a última faixa como pausada
+          if (last && last.title && last.source === 'spotify_api') {
+            this.broadcastToUser(id, { ...last, isPlaying: false });
+            return;
+          }
+          // Em Windows ainda dá para tentar a detecção local abaixo
+          if (process.platform !== 'win32') {
+            this.broadcastToUser(id, { isPlaying: false, title: '', artist: '', source: 'spotify_api' });
+            return;
+          }
+        }
       }
 
       // 2. Modo Demo explícito
-      if (!mediaData && user && user.config && user.config.detectionMode === 'demo') {
+      if ((!mediaData || !mediaData.title) && user && user.config && user.config.detectionMode === 'demo') {
         mediaData = { ...this.demoTracks[this.demoTrackIndex] };
       }
 
-      // 3. Detecção local nativa do Windows (fallback universal se estiver rodando no Windows)
+      // 3. Detecção local nativa do Windows (quando o servidor roda no próprio PC)
       if (!mediaData || !mediaData.title) {
         if (process.platform === 'win32') {
           mediaData = await this.queryLocalMedia();
-        } else {
-          // Servidor Linux na nuvem sem Spotify conectado
+        } else if (!user || !user.spotify) {
+          // Servidor na nuvem sem Spotify conectado: mostra a demo para pré-visualização
           mediaData = { ...this.demoTracks[this.demoTrackIndex] };
         }
       }
 
       if (mediaData && mediaData.title) {
-        this.broadcastToUser(userId, mediaData);
-      } else {
-        const last = this.userMediaMap.get(userId);
-        if (last && last.isPlaying) {
-          this.broadcastToUser(userId, { ...last, isPlaying: false });
-        }
+        this.broadcastToUser(id, mediaData);
+      } else if (last && last.title) {
+        this.broadcastToUser(id, { ...last, isPlaying: false });
       }
     } catch (e) {
-      console.error(`Erro ao checar usuário ${userId}:`, e.message);
+      console.error(`Erro ao checar usuário ${id}:`, e.message);
     }
   }
 

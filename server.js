@@ -10,11 +10,17 @@ const userStore = require('./src/user-store');
 const configStore = require('./src/config-store');
 const detector = require('./src/detector');
 const spotifyApi = require('./src/spotify-api');
+const restoreKey = require('./src/restore-key');
 
 const app = express();
 const port = process.env.PORT || 3000;
 
+// Railway / Render / Fly ficam atrás de proxy HTTPS: necessário para req.protocol = https
+app.set('trust proxy', true);
 app.use(express.json());
+
+// Health check para a plataforma de deploy
+app.get('/healthz', (req, res) => res.json({ ok: true, uptime: Math.round(process.uptime()) }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Multer: upload de vídeos/GIFs para public/visualizations
@@ -48,9 +54,17 @@ function resolveUserId(req) {
          'default';
 }
 
+// Se o overlay mandar a chave ?k= e o servidor tiver perdido os dados, reconecta o Spotify
+function restoreFromRequest(userId, k) {
+  if (!k) return;
+  const data = restoreKey.read(String(k));
+  if (data) userStore.restoreSpotifyFromKey(userId, data);
+}
+
 function getBaseUrl(req) {
-  if (process.env.BASE_URL) {
-    return process.env.BASE_URL.replace(/\/$/, '');
+  const fixed = process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL;
+  if (fixed) {
+    return fixed.replace(/\/$/, '');
   }
   return `${req.protocol}://${req.get('host')}`;
 }
@@ -67,6 +81,8 @@ app.get('/api/me', (req, res) => {
   res.json({
     userId: user.id,
     config: user.config,
+    configTouched: Boolean(user.configTouched),
+    overlayKey: restoreKey.create(user),
     spotify: user.spotify ? {
       id: user.spotify.id,
       displayName: user.spotify.displayName,
@@ -79,6 +95,7 @@ app.get('/api/me', (req, res) => {
 
 app.get('/api/config', (req, res) => {
   const userId = resolveUserId(req);
+  restoreFromRequest(userId, req.query.k);
   res.json(userStore.getUserConfig(userId));
 });
 
@@ -95,6 +112,7 @@ app.post('/api/config', (req, res) => {
 
 app.get('/api/media', async (req, res) => {
   const userId = resolveUserId(req);
+  restoreFromRequest(userId, req.query.k);
   detector.touchUser(userId);
   let media = detector.getUserMedia(userId);
   if (!media || !media.title) {
@@ -212,37 +230,37 @@ function broadcastToUser(userId, msg) {
   });
 }
 
+function safeSend(ws, msg) {
+  if (ws.readyState === WebSocket.OPEN) {
+    try { ws.send(JSON.stringify(msg)); } catch (e) {}
+  }
+}
+
 wss.on('connection', async (ws, req) => {
   let userId = 'default';
+  let k = null;
   try {
     const parsed = new URL(req.url, 'http://localhost');
     userId = parsed.searchParams.get('userId') || parsed.searchParams.get('id') || parsed.searchParams.get('u') || 'default';
+    k = parsed.searchParams.get('k');
   } catch (e) {}
 
   userId = String(userId).trim();
+  restoreFromRequest(userId, k);
 
-  // Adicionar à sala do usuário
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('error', () => {});
+
+  // Adicionar à sala do usuário (mantém a detecção ativa enquanto o overlay estiver aberto)
   if (!userRooms.has(userId)) {
     userRooms.set(userId, new Set());
   }
   userRooms.get(userId).add(ws);
-  detector.touchUser(userId);
-
-  // Enviar estado inicial imediatamente na conexão
-  ws.send(JSON.stringify({ type: 'config', data: userStore.getUserConfig(userId) }));
-
-  // Enviar mídia imediatamente
-  let initialMedia = detector.getUserMedia(userId);
-  if (!initialMedia || !initialMedia.title) {
-    await detector.checkUser(userId);
-    initialMedia = detector.getUserMedia(userId);
-  }
-
-  if (initialMedia && initialMedia.title) {
-    ws.send(JSON.stringify({ type: 'media', data: initialMedia }));
-  }
+  detector.addViewer(userId);
 
   ws.on('message', (message) => {
+    ws.isAlive = true;
     try {
       const parsed = JSON.parse(message);
       detector.touchUser(userId);
@@ -251,7 +269,7 @@ wss.on('connection', async (ws, req) => {
         const updated = userStore.saveUserConfig(userId, parsed.data);
         broadcastToUser(userId, { type: 'config', data: updated });
       } else if (parsed.type === 'ping') {
-        ws.send(JSON.stringify({ type: 'pong' }));
+        safeSend(ws, { type: 'pong' });
       }
     } catch (e) {}
   });
@@ -262,12 +280,40 @@ wss.on('connection', async (ws, req) => {
       room.delete(ws);
       if (room.size === 0) userRooms.delete(userId);
     }
+    detector.removeViewer(userId);
   });
+
+  // Enviar estado inicial imediatamente na conexão
+  safeSend(ws, { type: 'config', data: userStore.getUserConfig(userId) });
+
+  let initialMedia = detector.getUserMedia(userId);
+  if (!initialMedia || !initialMedia.title) {
+    await detector.checkUser(userId);
+    initialMedia = detector.getUserMedia(userId);
+  }
+
+  if (initialMedia && initialMedia.title) {
+    safeSend(ws, { type: 'media', data: initialMedia });
+  }
 });
+
+// Heartbeat: derruba conexões mortas (o overlay reconecta sozinho)
+const heartbeat = setInterval(() => {
+  wss.clients.forEach((ws) => {
+    if (ws.isAlive === false) return ws.terminate();
+    ws.isAlive = false;
+    try { ws.ping(); } catch (e) {}
+  });
+}, 30000);
+wss.on('close', () => clearInterval(heartbeat));
 
 // Transmissão direta em tempo real: qualquer atualização no detector é enviada imediatamente para o WebSocket do usuário
 detector.onBroadcast((userId, mediaData) => {
   broadcastToUser(userId, { type: 'media', data: mediaData });
+});
+
+process.on('unhandledRejection', (err) => {
+  console.error('Promise rejeitada sem tratamento:', err && err.message ? err.message : err);
 });
 
 // Iniciar detector e servidor
@@ -280,5 +326,6 @@ server.listen(port, () => {
   console.log(`🖥️  Painel: http://localhost:${port}/`);
   console.log(`📺 Overlay OBS: http://localhost:${port}/overlay`);
   console.log(`🔑 Spotify OAuth Configurado: ${spotifyApi.isConfigured() ? 'SIM' : 'NÃO (defina no .env)'}`);
+  console.log(`♻️  Restauração pela URL do OBS: ${restoreKey.isEnabled() ? 'ATIVA' : 'desativada (defina TOKEN_SECRET)'}`);
   console.log(`=======================================================`);
 });

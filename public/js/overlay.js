@@ -30,31 +30,95 @@
 
   function getUserId() {
     const params = new URLSearchParams(window.location.search);
-    return params.get('id') || params.get('u') || params.get('userId') || params.get('user') || 'default';
+    const fromUrl = params.get('id') || params.get('u') || params.get('userId') || params.get('user');
+    if (fromUrl) return fromUrl;
+    // No painel (preview), usa o mesmo ID salvo pelo settings.js
+    if (!document.body.classList.contains('overlay-page')) {
+      try {
+        const saved = localStorage.getItem('whale_user_id');
+        if (saved) return saved;
+      } catch (e) {}
+    }
+    return 'default';
   }
 
   const currentUserId = getUserId();
 
-  // Carregar dados iniciais imediatamente via REST para evitar delay visual
-  fetch(`/api/config?userId=${encodeURIComponent(currentUserId)}`)
-    .then(r => r.json())
-    .then(cfg => applyConfig(cfg))
-    .catch(() => {});
+  // Chave de restauração (?k=) da URL do OBS: reconecta o Spotify se o servidor reiniciar sem dados
+  const restoreParam = new URLSearchParams(window.location.search).get('k');
+  const apiQuery = `userId=${encodeURIComponent(currentUserId)}` +
+    (restoreParam ? `&k=${encodeURIComponent(restoreParam)}` : '');
 
-  fetch(`/api/media?userId=${encodeURIComponent(currentUserId)}`)
-    .then(r => r.json())
-    .then(med => { if (med && med.title) updateMedia(med); })
-    .catch(() => {});
+  function fetchConfig() {
+    return fetch(`/api/config?${apiQuery}`, { cache: 'no-store' })
+      .then(r => r.json())
+      .then(cfg => { if (cfg) applyConfig(cfg); })
+      .catch(() => {});
+  }
+
+  function fetchMedia() {
+    return fetch(`/api/media?${apiQuery}`, { cache: 'no-store' })
+      .then(r => r.json())
+      .then(med => { if (med && med.title) updateMedia(med); })
+      .catch(() => {});
+  }
+
+  // Carregar dados iniciais imediatamente via REST para evitar delay visual
+  fetchConfig();
+  fetchMedia();
+
+  // ---- Conexão em tempo real resiliente (OBS fica aberto por horas) ----
+  let reconnectDelay = 1000;
+  let reconnectTimer = null;
+  let lastMessageAt = 0;
+  let pingTimer = null;
+  let fallbackPollTimer = null;
+
+  function startFallbackPolling() {
+    if (fallbackPollTimer) return;
+    // Enquanto o WebSocket estiver fora, consulta via HTTP para o overlay nunca congelar
+    fallbackPollTimer = setInterval(fetchMedia, 3000);
+  }
+
+  function stopFallbackPolling() {
+    if (fallbackPollTimer) {
+      clearInterval(fallbackPollTimer);
+      fallbackPollTimer = null;
+    }
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    startFallbackPolling();
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectWS();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+  }
 
   function connectWS() {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(`${protocol}//${window.location.host}?userId=${encodeURIComponent(currentUserId)}`);
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
-    ws.onopen = () => {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let socket;
+    try {
+      socket = new WebSocket(`${protocol}//${window.location.host}?${apiQuery}`);
+    } catch (e) {
+      scheduleReconnect();
+      return;
+    }
+    ws = socket;
+
+    socket.onopen = () => {
       console.log(`Conectado ao servidor do Overlay para o usuário [${currentUserId}]!`);
+      reconnectDelay = 1000;
+      lastMessageAt = Date.now();
+      stopFallbackPolling();
     };
 
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      lastMessageAt = Date.now();
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === 'config') {
@@ -67,15 +131,48 @@
       }
     };
 
-    ws.onclose = () => {
-      console.log('Conexão WS perdida, reconectando em 2s...');
-      setTimeout(connectWS, 2000);
+    socket.onclose = () => {
+      if (ws === socket) ws = null;
+      console.log('Conexão WS perdida, reconectando...');
+      scheduleReconnect();
     };
 
-    ws.onerror = () => {
-      ws.close();
+    socket.onerror = () => {
+      try { socket.close(); } catch (e) {}
     };
   }
+
+  // Heartbeat: o servidor envia mídia a cada ~1,5s. Silêncio prolongado = conexão morta.
+  pingTimer = setInterval(() => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) {}
+      if (Date.now() - lastMessageAt > 45000) {
+        console.log('Sem dados do servidor há 45s, forçando reconexão...');
+        try { ws.close(); } catch (e) {}
+      }
+    } else if (!ws && !reconnectTimer) {
+      connectWS();
+    }
+  }, 20000);
+
+  // Keep-alive HTTP: impede que hospedagens grátis (ex: Render) hibernem com o overlay aberto no OBS
+  setInterval(() => {
+    fetch('/healthz', { cache: 'no-store' }).catch(() => {});
+  }, 4 * 60 * 1000);
+
+  // Quando a cena volta a ficar visível ou a rede retorna, sincroniza na hora
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      fetchMedia();
+      if (!ws) connectWS();
+    }
+  });
+  window.addEventListener('online', () => {
+    reconnectDelay = 1000;
+    fetchConfig();
+    fetchMedia();
+    if (!ws) connectWS();
+  });
 
   function formatTime(seconds) {
     if (!seconds || isNaN(seconds) || seconds < 0) return '0:00';
@@ -339,6 +436,16 @@
 
   function updateMedia(media) {
     if (!media) return;
+
+    // Nada tocando: mantém a última faixa como pausada (ou um placeholder neutro)
+    if (!media.title) {
+      if (currentMedia && currentMedia.title) {
+        if (!currentMedia.isPlaying) return;
+        media = { ...currentMedia, isPlaying: false };
+      } else {
+        media = { title: 'Nada tocando agora', artist: 'Spotify', isPlaying: false, position: 0, duration: 0 };
+      }
+    }
     const isNewTrack = currentMedia && (currentMedia.title !== media.title || currentMedia.artist !== media.artist);
     
     if (isNewTrack && (!currentConfig || currentConfig.enableTransitions !== false)) {
@@ -394,16 +501,19 @@
     totalTimeEl.textContent = formatTime(media.duration);
     updateProgressUI();
 
-    // Sincronizador de Progresso Local
-    if (progressTimer) clearInterval(progressTimer);
-    if (media.isPlaying && media.duration > 0) {
-      progressTimer = setInterval(() => {
-        if (currentMedia && currentMedia.isPlaying && currentMedia.position < currentMedia.duration) {
-          currentMedia.position += 1;
-          updateProgressUI();
-        }
-      }, 1000);
+    // Sincronizador de Progresso Local (baseado em relógio: imune a timers atrasados no OBS)
+    currentMedia.syncedAt = Date.now();
+    currentMedia.basePosition = Number(media.position) || 0;
+    if (!progressTimer) {
+      progressTimer = setInterval(tickProgress, 500);
     }
+  }
+
+  function tickProgress() {
+    if (!currentMedia || !currentMedia.isPlaying || !(currentMedia.duration > 0)) return;
+    const elapsed = (Date.now() - (currentMedia.syncedAt || Date.now())) / 1000;
+    currentMedia.position = Math.min(currentMedia.duration, currentMedia.basePosition + elapsed);
+    updateProgressUI();
   }
 
   function updateProgressUI() {

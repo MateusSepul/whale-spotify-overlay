@@ -101,7 +101,8 @@ class SpotifyApi {
           'Authorization': `Basic ${authHeader}`,
           'Content-Type': 'application/x-www-form-urlencoded'
         },
-        body: params.toString()
+        body: params.toString(),
+        signal: AbortSignal.timeout(8000)
       });
 
       if (!response.ok) {
@@ -124,17 +125,44 @@ class SpotifyApi {
     }
   }
 
+  // Retorna:
+  //   objeto com title  -> tocando/pausado
+  //   objeto sem title  -> nada tocando no Spotify
+  //   null              -> erro temporário (mantém o último estado)
   async getCurrentlyPlayingForUser(user) {
+    if (!this.backoffUntil) this.backoffUntil = new Map();
+    const until = this.backoffUntil.get(user.id) || 0;
+    if (Date.now() < until) return null;
+
     const token = await this.getValidTokenForUser(user);
     if (!token) return null;
 
     try {
-      const res = await fetch('https://api.spotify.com/v1/me/player/currently-playing', {
-        headers: { 'Authorization': `Bearer ${token}` }
+      const res = await fetch('https://api.spotify.com/v1/me/player/currently-playing?additional_types=track,episode', {
+        headers: { 'Authorization': `Bearer ${token}` },
+        signal: AbortSignal.timeout(5000)
       });
 
-      if (res.status === 204 || res.status > 300) {
+      if (res.status === 204) {
         return { isPlaying: false, title: '', artist: '' };
+      }
+
+      if (res.status === 401) {
+        // Token inválido: força renovação na próxima consulta
+        user.spotify.tokenExpiresAt = 0;
+        return null;
+      }
+
+      if (res.status === 429) {
+        const retryAfter = parseInt(res.headers.get('retry-after') || '5', 10);
+        const waitMs = Math.min(Math.max(retryAfter, 1), 120) * 1000;
+        this.backoffUntil.set(user.id, Date.now() + waitMs);
+        console.warn(`Spotify rate limit para ${user.id}, aguardando ${waitMs / 1000}s`);
+        return null;
+      }
+
+      if (!res.ok) {
+        return null;
       }
 
       const data = await res.json();
@@ -143,15 +171,20 @@ class SpotifyApi {
       }
 
       const item = data.item;
-      const images = item.album && item.album.images ? item.album.images : [];
+      const isEpisode = item.type === 'episode';
+      const images = isEpisode
+        ? (item.images || (item.show && item.show.images) || [])
+        : (item.album && item.album.images ? item.album.images : []);
       // image[0] é sempre a imagem de mais alta resolução no Spotify (640x640)
       const coverUrl = images.length > 0 ? images[0].url : null;
-      const artists = item.artists ? item.artists.map(a => a.name).join(', ') : 'Desconhecido';
+      const artists = isEpisode
+        ? (item.show ? item.show.name : 'Podcast')
+        : (item.artists ? item.artists.map(a => a.name).join(', ') : 'Desconhecido');
 
       return {
         title: item.name,
         artist: artists,
-        album: item.album ? item.album.name : '',
+        album: isEpisode ? (item.show ? item.show.name : '') : (item.album ? item.album.name : ''),
         coverUrl: coverUrl || 'https://raw.githubusercontent.com/feathericons/feather/master/icons/music.svg',
         isPlaying: Boolean(data.is_playing),
         position: Math.floor((data.progress_ms || 0) / 1000),

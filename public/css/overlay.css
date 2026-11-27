@@ -23,7 +23,14 @@
   box-sizing: border-box;
 }
 
-body {
+/* Apenas na página do OBS (overlay.html). O painel também carrega este CSS
+   para o preview, e um body transparente deixava o site com fundo branco. */
+html:has(body.overlay-page),
+body.overlay-page {
+  background: transparent !important;
+}
+
+body.overlay-page {
   background: transparent !important;
   color: var(--text-color);
   font-family: var(--font-family);

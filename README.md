@@ -64,7 +64,25 @@ O sistema agora possui arquitetura **Multi-Tenant** com autenticação oficial d
 - Ele autoriza com 1 clique e recebe o link exclusivo do overlay (ex: `https://seu-site.com/overlay?id=usr_abc123`).
 - **100% das capas** são entregues em alta resolução direto dos servidores do Spotify (`i.scdn.co`), funcionando com qualquer música, artista indie, podcast ou plataforma.
 
-### 3. Opções Gratuitas de Deploy Recomendadas:
-- **[Railway](https://railway.app/)** ou **[Render](https://render.com/)**: Conecte seu repositório GitHub, adicione as variáveis de ambiente `SPOTIFY_CLIENT_ID` e `SPOTIFY_CLIENT_SECRET` e o deploy é automático com HTTPS gratuito!
+### 3. Deploy
+
+O repositório já traz `railway.json` e `render.yaml` (health check em `/healthz`).
+
+**Railway (recomendado: sem hibernação e com volume persistente)**
+1. New Project → Deploy from GitHub repo → selecione este repositório.
+2. Em *Variables*: `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` e `DATA_DIR=/data`.
+3. Em *Settings → Volumes*, crie um volume montado em `/data` (guarda usuários e tokens entre restarts).
+4. Em *Settings → Networking*, gere o domínio público e cadastre `https://SEU-DOMINIO/auth/spotify/callback` nos Redirect URIs do Spotify.
+
+**Render (plano grátis)**
+1. New → Blueprint → selecione este repositório (o `render.yaml` cria o serviço e gera o `TOKEN_SECRET`).
+2. Preencha `SPOTIFY_CLIENT_ID` e `SPOTIFY_CLIENT_SECRET` (deixe `BASE_URL` vazio: o Render informa a URL sozinho).
+3. Cadastre `https://SEU-APP.onrender.com/auth/spotify/callback` nos Redirect URIs do Spotify.
+
+Limitações do plano grátis e como o projeto lida com elas:
+- **Hibernação após 15 min sem acesso**: o overlay aberto no OBS faz um keep-alive a cada 4 min, então ele não dorme enquanto o OBS estiver aberto. Se dormir, o overlay reconecta sozinho ao acordar (~1 min).
+- **Disco apagado a cada restart/deploy**: a URL do OBS inclui uma chave criptografada (`&k=...`) que reconecta o Spotify automaticamente, e o painel guarda um backup do visual no navegador e o devolve ao ser aberto. Vídeos/GIFs enviados por upload são perdidos.
+- Depois de conectar o Spotify, **copie a URL do OBS de novo** (ela passa a conter a chave `k`).
+
 - **VPS (Ubuntu / Debian)**: Clone o repositório, rode `npm install`, preencha o `.env` e execute com `pm2 start server.js`.
 

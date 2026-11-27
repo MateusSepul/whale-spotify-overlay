@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: whale-spotify-overlay
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: SPOTIFY_CLIENT_ID
+        sync: false
+      - key: SPOTIFY_CLIENT_SECRET
+        sync: false
+      - key: BASE_URL
+        sync: false
+      - key: TOKEN_SECRET
+        generateValue: true
