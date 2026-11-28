@@ -46,6 +46,19 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
+  // Opções do Disco Giratório só aparecem com o tema ativo
+  function toggleDiscOptions(show) {
+    const box = document.getElementById('disc-options');
+    if (box) box.style.display = show ? 'flex' : 'none';
+  }
+
+  const testDiscBtn = document.getElementById('btn-test-disc-change');
+  if (testDiscBtn) {
+    testDiscBtn.addEventListener('click', () => {
+      if (window.WhaleOverlay && window.WhaleOverlay.replayDiscChange) window.WhaleOverlay.replayDiscChange();
+    });
+  }
+
   // Theme selection cards
   const themeCards = document.querySelectorAll('.theme-card-option');
   themeCards.forEach(card => {
@@ -53,6 +66,7 @@ document.addEventListener('DOMContentLoaded', () => {
       themeCards.forEach(c => c.classList.remove('active'));
       card.classList.add('active');
       const theme = card.getAttribute('data-theme');
+      toggleDiscOptions(theme === 'disc');
       updateConfigProperty({ theme });
       setTimeout(autoFitPreview, 40);
     });
@@ -67,6 +81,7 @@ document.addEventListener('DOMContentLoaded', () => {
       // Also deselect regular theme cards (classic themes use their own naming)
       themeCards.forEach(c => c.classList.remove('active'));
       const theme = card.getAttribute('data-theme');
+      toggleDiscOptions(false);
       updateConfigProperty({ theme });
       setTimeout(autoFitPreview, 40);
     });
@@ -544,6 +559,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Formato da capa
     setVal('cfg-cover-shape', config.coverShape);
     setCheck('cfg-vinyl-full-cover', config.vinylFullCover !== false);
+    setVal('cfg-disc-name-duration', config.discNameDuration || 6, 'val-disc-name-duration', 's');
+    setVal('cfg-vinyl-speed', config.vinylSpeed || 'normal');
+    toggleDiscOptions(config.theme === 'disc');
     setVal('cfg-border-radius', config.borderRadius, 'val-border-radius', 'px');
     setVal('cfg-scale', config.scale, 'val-scale', '%');
     updateObsDimensions(config.scale || 100);
@@ -648,6 +666,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const inputBindings = [
     { id: 'cfg-cover-shape', key: 'coverShape', type: 'val' },
     { id: 'cfg-vinyl-full-cover', key: 'vinylFullCover', type: 'check' },
+    { id: 'cfg-disc-name-duration', key: 'discNameDuration', type: 'val', num: true, labelId: 'val-disc-name-duration', suffix: 's' },
+    { id: 'cfg-vinyl-speed', key: 'vinylSpeed', type: 'val' },
     { id: 'cfg-border-radius', key: 'borderRadius', type: 'val', num: true, labelId: 'val-border-radius', suffix: 'px' },
     { id: 'cfg-scale', key: 'scale', type: 'val', num: true, labelId: 'val-scale', suffix: '%' },
     { id: 'cfg-dynamic-color', key: 'useDynamicColor', type: 'check' },

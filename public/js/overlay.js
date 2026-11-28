@@ -219,9 +219,14 @@
     window.dispatchEvent(new CustomEvent('whale:config', { detail: config }));
 
     // Aplicar Tema
-    const themes = ['theme-glass', 'theme-vinyl', 'theme-cyberpunk', 'theme-minimal', 'theme-pill', 'theme-cassette', 'theme-card', 'theme-wmp', 'theme-winamp', 'theme-orb', 'theme-radio', 'theme-lcd'];
+    const themes = ['theme-glass', 'theme-vinyl', 'theme-cyberpunk', 'theme-minimal', 'theme-pill', 'theme-cassette', 'theme-card', 'theme-wmp', 'theme-winamp', 'theme-orb', 'theme-radio', 'theme-lcd', 'theme-disc'];
+    const wasDisc = card.classList.contains('theme-disc');
     themes.forEach(t => card.classList.remove(t));
     card.classList.add(`theme-${config.theme || 'glass'}`);
+    if (!wasDisc && config.theme === 'disc' && currentMedia && currentMedia.title &&
+        currentMedia.title !== 'Nada tocando agora' && typeof discAnnounce === 'function') {
+      setTimeout(() => discAnnounce(currentMedia), 50);
+    }
 
     // Formato da Capa
     const shapes = ['cover-shape-rounded', 'cover-shape-circle', 'cover-shape-square'];
@@ -273,6 +278,10 @@
     if (window.WMPVisualizer) {
       window.WMPVisualizer.updateConfig(config);
     }
+
+    // Disco Giratório: velocidade do giro
+    const spinSeconds = { slow: 9, normal: 5.5, fast: 2.8 }[config.vinylSpeed] || 5.5;
+    root.style.setProperty('--disc-spin', `${spinSeconds}s`);
 
     // Aplicar Customização e Animações da Barra de Tempo
     applyProgressBarConfig(config);
@@ -442,6 +451,156 @@
     }
   }
 
+  // ===================================================
+  // WIDGET DISCO GIRATÓRIO (theme-disc)
+  // Só o disco girando com a capa; o nome aparece apenas quando a música troca.
+  // ===================================================
+  const disc = (() => {
+    const stage = document.createElement('div');
+    stage.className = 'disc-stage';
+    stage.innerHTML = `
+      <div class="disc-glow"></div>
+      <div class="disc-ring"></div>
+      <div class="disc-bump">
+        <div class="disc-spin">
+          <div class="disc-record">
+            <div class="disc-art-wrap"><img class="disc-art" alt=""></div>
+            <div class="disc-grooves"></div>
+          </div>
+        </div>
+        <div class="disc-shine"></div>
+        <div class="disc-hole"></div>
+      </div>`;
+
+    const banner = document.createElement('div');
+    banner.className = 'disc-banner';
+    banner.innerHTML = `
+      <div class="disc-now">
+        <span class="disc-eq"><i></i><i></i><i></i></span>
+        <span>Tocando agora</span>
+      </div>
+      <div class="disc-title"></div>
+      <div class="disc-artist"></div>`;
+
+    card.appendChild(stage);
+    card.appendChild(banner);
+
+    // Capa quebrada: mostra o selo colorido no lugar
+    stage.querySelector('.disc-art').addEventListener('error', () => card.classList.remove('disc-has-cover'));
+    stage.querySelector('.disc-art').addEventListener('load', () => card.classList.add('disc-has-cover'));
+
+    return {
+      stage,
+      banner,
+      spin: stage.querySelector('.disc-spin'),
+      artWrap: stage.querySelector('.disc-art-wrap'),
+      art: stage.querySelector('.disc-art'),
+      title: banner.querySelector('.disc-title'),
+      artist: banner.querySelector('.disc-artist'),
+      timers: []
+    };
+  })();
+
+  function isDiscTheme() {
+    return card.classList.contains('theme-disc');
+  }
+
+  function discClearTimers() {
+    disc.timers.forEach(clearTimeout);
+    disc.timers = [];
+  }
+
+  function discLater(fn, ms) {
+    disc.timers.push(setTimeout(fn, ms));
+  }
+
+  function discSetCover(url) {
+    if (url) {
+      disc.art.src = url;
+      card.classList.add('disc-has-cover');
+    } else {
+      disc.art.removeAttribute('src');
+      card.classList.remove('disc-has-cover');
+    }
+  }
+
+  // Troca animada: a capa antiga gira para fora e a nova entra girando
+  function discSwapCover(newUrl) {
+    const oldUrl = disc.art.getAttribute('src');
+    if (oldUrl) {
+      const ghost = document.createElement('img');
+      ghost.className = 'disc-art disc-art-ghost';
+      ghost.src = oldUrl;
+      disc.artWrap.appendChild(ghost);
+      ghost.addEventListener('animationend', () => ghost.remove());
+      setTimeout(() => ghost.remove(), 1500);
+    }
+
+    discSetCover(newUrl);
+    disc.art.classList.remove('disc-art-enter');
+    void disc.art.offsetWidth;
+    disc.art.classList.add('disc-art-enter');
+
+    card.classList.remove('disc-changing');
+    void card.offsetWidth;
+    card.classList.add('disc-changing');
+    setTimeout(() => card.classList.remove('disc-changing'), 1300);
+  }
+
+  function discAnnounce(media) {
+    discClearTimers();
+    const holdMs = Math.max(2, Math.min(30, Number(currentConfig && currentConfig.discNameDuration) || 6)) * 1000;
+    const wasVisible = card.classList.contains('disc-announce');
+
+    const show = () => {
+      disc.title.textContent = media.title || '';
+      disc.artist.textContent = media.artist || '';
+      card.classList.add('disc-announce');
+      discLater(() => card.classList.remove('disc-announce'), holdMs);
+    };
+
+    if (wasVisible) {
+      // Troca rápida: recolhe o nome anterior e mostra o novo
+      card.classList.remove('disc-announce');
+      discLater(show, 750);
+    } else {
+      discLater(show, 450);
+    }
+  }
+
+  function discOnMedia(media, previousMedia) {
+    const hadTrack = previousMedia && previousMedia.title && previousMedia.title !== 'Nada tocando agora';
+    const isRealTrack = media.title && media.title !== 'Nada tocando agora';
+    const changed = isRealTrack && (!hadTrack || previousMedia.title !== media.title || previousMedia.artist !== media.artist);
+    const coverChanged = (media.coverUrl || '') !== (disc.art.getAttribute('src') || '');
+
+    if (!changed) {
+      if (coverChanged) discSetCover(media.coverUrl);
+      return;
+    }
+
+    const animate = isDiscTheme() && (!currentConfig || currentConfig.enableTransitions !== false);
+    if (animate && hadTrack) {
+      discSwapCover(media.coverUrl);
+    } else {
+      discSetCover(media.coverUrl);
+    }
+
+    if (isDiscTheme()) {
+      discAnnounce(media);
+    } else {
+      disc.title.textContent = media.title || '';
+      disc.artist.textContent = media.artist || '';
+    }
+  }
+
+  // Usado pelo botão "Testar animação" do painel
+  function replayDiscChange() {
+    if (!currentMedia || !currentMedia.title) return;
+    discSwapCover(currentMedia.coverUrl || disc.art.getAttribute('src'));
+    discAnnounce(currentMedia);
+  }
+
   function checkMarquee() {
     if (!currentConfig || !currentConfig.textMarquee) {
       trackTitle.classList.remove('animate-marquee');
@@ -486,8 +645,10 @@
       triggerThemeTransition();
     }
     
+    const previousMedia = currentMedia;
     currentMedia = { ...media };
     window.dispatchEvent(new CustomEvent('whale:media', { detail: currentMedia }));
+    discOnMedia(media, previousMedia);
 
     if (window.WMPVisualizer) {
       window.WMPVisualizer.updateMedia(media);
@@ -566,6 +727,7 @@
   window.WhaleOverlay = {
     applyConfig,
     updateMedia,
+    replayDiscChange,
     refresh: () => { fetchConfig(); fetchMedia(); }
   };
 

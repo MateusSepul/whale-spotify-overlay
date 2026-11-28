@@ -34,6 +34,7 @@ const DEFAULT_CONFIG = {
   animationStyle: 'slide',
   vinylSpeed: 'normal',
   vinylFullCover: true,
+  discNameDuration: 6, // Disco Giratório: segundos que o nome fica visível após trocar de música
   enableTransitions: true,
 
   progressAnimStyle: 'shimmer',

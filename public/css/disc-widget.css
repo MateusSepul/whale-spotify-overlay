@@ -1,0 +1,347 @@
+/* ===================================================
+   WIDGET: DISCO GIRATÓRIO (theme-disc)
+   Só o disco girando com a capa. O nome aparece apenas na troca de música,
+   deslizando de trás do disco, e depois se recolhe.
+=================================================== */
+:root {
+  --disc-size: 150px;
+  --disc-spin: 5.5s;
+}
+
+/* Fora do tema Disco, os elementos do widget ficam escondidos */
+.spotify-card:not(.theme-disc) .disc-stage,
+.spotify-card:not(.theme-disc) .disc-banner {
+  display: none !important;
+}
+
+.spotify-card.theme-disc {
+  background: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  overflow: visible !important;
+  padding: 26px !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  gap: 0 !important;
+  align-items: center;
+}
+
+/* Esconde tudo que não é do widget */
+.theme-disc > :not(.disc-stage):not(.disc-banner) {
+  display: none !important;
+}
+
+/* ---------- Disco ---------- */
+.disc-stage {
+  position: relative;
+  width: var(--disc-size);
+  height: var(--disc-size);
+  flex-shrink: 0;
+  z-index: 2;
+}
+
+.disc-glow {
+  position: absolute;
+  inset: -18%;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(var(--accent-rgb, 29, 185, 84), 0.55) 0%, rgba(var(--accent-rgb, 29, 185, 84), 0) 65%);
+  opacity: calc(var(--glow-intensity) * 0.9);
+  filter: blur(14px);
+  transition: opacity 0.6s ease;
+  pointer-events: none;
+}
+
+.theme-disc.is-playing .disc-glow {
+  animation: discGlowBreath 4s ease-in-out infinite;
+}
+
+.theme-disc.is-paused .disc-glow {
+  opacity: calc(var(--glow-intensity) * 0.3);
+}
+
+@keyframes discGlowBreath {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+.disc-bump {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+}
+
+.disc-spin {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  animation: discSpin var(--disc-spin) linear infinite;
+}
+
+.theme-disc.is-paused .disc-spin {
+  animation-play-state: paused;
+}
+
+@keyframes discSpin {
+  to { transform: rotate(360deg); }
+}
+
+.disc-record {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  background:
+    radial-gradient(circle, transparent 0 24%, rgba(255, 255, 255, 0.05) 24.5%, transparent 25.5%),
+    repeating-radial-gradient(circle, #0c0c0f 0 1.2px, #17181d 1.2px 2.6px);
+  box-shadow:
+    0 16px 34px rgba(0, 0, 0, 0.6),
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 0 0 3px rgba(0, 0, 0, 0.6),
+    0 0 30px rgba(var(--accent-rgb, 29, 185, 84), calc(var(--glow-intensity) * 0.35));
+  transition: filter 0.6s ease;
+}
+
+.theme-disc.is-paused .disc-record {
+  filter: saturate(0.55) brightness(0.8);
+}
+
+/* Capa como selo central (padrão) */
+.disc-art-wrap {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 46%;
+  height: 46%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  overflow: hidden;
+  background: radial-gradient(circle, rgba(var(--accent-rgb, 29, 185, 84), 0.9), rgba(var(--accent-rgb, 29, 185, 84), 0.35));
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.7), 0 0 0 4px rgba(var(--accent-rgb, 29, 185, 84), 0.55);
+  transition: width 0.4s ease, height 0.4s ease;
+}
+
+/* Capa ocupando o disco inteiro (Picture Disc) */
+.theme-disc.vinyl-full-cover .disc-art-wrap {
+  width: 100%;
+  height: 100%;
+  box-shadow: none;
+}
+
+.disc-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.theme-disc.disc-has-cover .disc-art {
+  opacity: 1;
+}
+
+/* Sulcos por cima da capa no modo Picture Disc */
+.disc-grooves {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    repeating-radial-gradient(circle, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 3px),
+    radial-gradient(circle, transparent 60%, rgba(0, 0, 0, 0.35) 100%);
+}
+
+.theme-disc.vinyl-full-cover .disc-grooves {
+  opacity: 1;
+}
+
+/* Reflexo de luz fixo: o disco gira por baixo e dá a sensação real de vinil */
+.disc-shine {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  background: conic-gradient(from 20deg,
+    transparent 0deg, rgba(255, 255, 255, 0.13) 28deg, transparent 62deg,
+    transparent 180deg, rgba(255, 255, 255, 0.08) 212deg, transparent 246deg, transparent 360deg);
+  mix-blend-mode: screen;
+}
+
+.disc-hole {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7%;
+  height: 7%;
+  min-width: 7px;
+  min-height: 7px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #0a0a0c;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.55), 0 0 6px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+/* Onda de cor que sai do disco na troca */
+.disc-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(var(--accent-rgb, 29, 185, 84), 0.9);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---------- Animação de troca de música ---------- */
+.theme-disc.disc-changing .disc-bump {
+  animation: discBump 0.95s cubic-bezier(0.34, 1.4, 0.5, 1);
+}
+
+.theme-disc.disc-changing .disc-ring {
+  animation: discRing 1.1s ease-out 0.25s;
+}
+
+@keyframes discBump {
+  0%   { transform: scale(1); }
+  28%  { transform: scale(0.86) rotate(-6deg); }
+  62%  { transform: scale(1.07) rotate(3deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes discRing {
+  0%   { transform: scale(0.95); opacity: 0.9; }
+  100% { transform: scale(1.55); opacity: 0; }
+}
+
+/* Capa antiga gira e some no centro */
+.disc-art.disc-art-ghost {
+  opacity: 1;
+  z-index: 2;
+  animation: discArtOut 0.7s cubic-bezier(0.55, 0, 0.8, 0.4) forwards;
+}
+
+@keyframes discArtOut {
+  0%   { transform: scale(1) rotate(0deg); opacity: 1; filter: blur(0); }
+  100% { transform: scale(0.15) rotate(260deg); opacity: 0; filter: blur(4px); }
+}
+
+/* Capa nova surge girando a partir do centro */
+.theme-disc .disc-art.disc-art-enter {
+  animation: discArtIn 0.9s cubic-bezier(0.2, 0.9, 0.3, 1.25) 0.3s both;
+}
+
+@keyframes discArtIn {
+  0%   { transform: scale(0.2) rotate(-220deg); opacity: 0; filter: blur(4px); }
+  70%  { opacity: 1; filter: blur(0); }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; filter: blur(0); }
+}
+
+/* ---------- Nome da música (só na troca) ---------- */
+.disc-banner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-height: calc(var(--disc-size) * 0.58);
+  max-width: 380px;
+  margin-left: calc(var(--disc-size) * -0.5);
+  padding: 14px 26px 14px calc(var(--disc-size) * 0.5 + 22px);
+  border-radius: calc(var(--disc-size) * 0.29);
+  background: rgba(12, 12, 16, var(--bg-opacity));
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45),
+              0 0 22px rgba(var(--accent-rgb, 29, 185, 84), calc(var(--glow-intensity) * 0.2));
+  backdrop-filter: blur(var(--blur-amount));
+  -webkit-backdrop-filter: blur(var(--blur-amount));
+  font-family: var(--font-family);
+  /* Escondido: recortado até a borda esquerda, que fica atrás do disco */
+  clip-path: inset(0 100% 0 0 round calc(var(--disc-size) * 0.29));
+  transition: clip-path 0.7s cubic-bezier(0.7, 0, 0.25, 1) 0.25s;
+}
+
+.theme-disc.disc-announce .disc-banner {
+  clip-path: inset(0 0 0 0 round calc(var(--disc-size) * 0.29));
+  transition: clip-path 0.75s cubic-bezier(0.2, 0.85, 0.25, 1) 0s;
+}
+
+.disc-banner > * {
+  opacity: 0;
+  transform: translateX(-14px);
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.theme-disc.disc-announce .disc-banner > * {
+  opacity: 1;
+  transform: translateX(0);
+  transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.theme-disc.disc-announce .disc-now { transition-delay: 0.3s; }
+.theme-disc.disc-announce .disc-title { transition-delay: 0.42s; }
+.theme-disc.disc-announce .disc-artist { transition-delay: 0.54s; }
+
+.disc-now {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+  color: var(--accent-color);
+}
+
+.disc-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 10px;
+}
+
+.disc-eq i {
+  display: block;
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--accent-color);
+  transform-origin: bottom;
+  animation: discEq 0.9s ease-in-out infinite;
+}
+
+.disc-eq i:nth-child(2) { animation-delay: -0.3s; }
+.disc-eq i:nth-child(3) { animation-delay: -0.6s; }
+
+.theme-disc.is-paused .disc-eq i { animation-play-state: paused; }
+
+@keyframes discEq {
+  0%, 100% { transform: scaleY(0.3); }
+  50% { transform: scaleY(1); }
+}
+
+.disc-title {
+  font-size: calc(var(--title-size) + 3px);
+  font-weight: var(--font-weight);
+  color: var(--text-color);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 300px;
+}
+
+.disc-artist {
+  font-size: var(--artist-size);
+  color: var(--secondary-text-color);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 300px;
+}

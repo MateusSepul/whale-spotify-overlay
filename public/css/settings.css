@@ -2332,3 +2332,15 @@ input[type="range"] {
 .step-item {
   border-bottom-color: rgba(255, 255, 255, 0.05);
 }
+
+/* Opções do tema Disco Giratório */
+.disc-options {
+  display: none;
+  flex-direction: column;
+  gap: 18px;
+  padding: 16px;
+  margin: 0 -4px;
+  border-radius: var(--radius-md);
+  background: rgba(29, 185, 84, 0.05);
+  border: 1px solid rgba(29, 185, 84, 0.18);
+}
